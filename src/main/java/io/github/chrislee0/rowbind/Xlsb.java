@@ -1,8 +1,6 @@
 package io.github.chrislee0.rowbind;
 
 import java.io.IOException;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.zip.ZipFile;
 import javax.xml.stream.XMLStreamException;
 
@@ -32,9 +30,9 @@ final class Xlsb extends Excel {
         }
     }
 
-    @Override void rows(String path, SharedStrings table, RowBind.Rows sink) throws IOException, XMLStreamException {
+    @Override void rows(String path, SharedStrings table, RowScan<?> sink) throws IOException, XMLStreamException {
         try (Biff in = new Biff(zip, path)) {
-            List<String> cells = new ArrayList<>();
+            int nextColumn = 0;
             long row = 0;
             boolean inData = false;
             int type;
@@ -42,24 +40,44 @@ final class Xlsb extends Excel {
                 if (type == BEGIN_DATA) inData = true;
                 if (!inData) continue;
                 if (type == ROW || type == END_DATA) {
-                    if (row != 0 && !sink.accept(row, cells, date1904)) return;
+                    if (row != 0 && !sink.end(row, date1904)) return;
                     if (type == END_DATA) return;
                     long next = 1L + in.i32();
                     if (next <= row || next > 1048576) throw new IOException("Invalid XLSB row " + next);
                     row = next;
-                    cells.clear();
+                    nextColumn = 0;
                 } else if (type <= 18 || type == RICH) {
                     if (row == 0) throw new IOException("XLSB cell before first row");
                     // Short cell variants omit the column and follow the previous cell.
                     boolean shortCell = type >= 12 && type <= 18;
-                    int col = shortCell ? cells.size() : in.i32();
-                    if (col < cells.size() || col >= 16384) throw new IOException("Invalid XLSB column " + col);
-                    while (cells.size() < col) cells.add("");
+                    int col = shortCell ? nextColumn : in.i32();
+                    if (col < nextColumn || col >= 16384) throw new IOException("Invalid XLSB column " + col);
+                    nextColumn = col + 1;
                     in.skip(4); // style and phonetic flags
-                    cells.add(value(in, shortCell ? type - 11 : type, row, col, table));
+                    int kind = shortCell ? type - 11 : type;
+                    if (!sink.wants(col) && skipLiteral(in, kind, sink)) continue;
+                    sink.put(col, value(in, kind, row, col, table));
                 }
             }
             throw new IOException("Missing XLSB end of worksheet data");
+        }
+    }
+
+    // Skip formatting, never validation. Formulas and shared strings always take the regular path.
+    private static boolean skipLiteral(Biff in, int type, RowScan<?> sink) throws IOException {
+        switch (type) {
+            case STRING:
+            case RICH:
+                if (type == RICH) in.skip(1);
+                if (in.skipWide()) sink.markNonempty();
+                return true;
+            case RK:
+            case REAL:
+                double value = type == RK ? rk(in.i32()) : in.real();
+                if (!Double.isFinite(value)) throw new IOException("Non-finite numeric result");
+                sink.markNonempty();
+                return true;
+            default: return false;
         }
     }
 
@@ -71,7 +89,7 @@ final class Xlsb extends Excel {
             String result;
             switch (type) {
                 case BLANK: return "";
-                case RK: return rk(in.i32());
+                case RK: return number(rk(in.i32()));
                 case ERROR: return error(in.u8());
                 case RICH: return in.rich();
                 case SHARED: return table.get(in.i32());
@@ -103,10 +121,10 @@ final class Xlsb extends Excel {
         }
     }
 
-    private static String rk(int raw) throws IOException {
+    private static double rk(int raw) {
         // Two low bits select /100 scaling and signed integer vs high IEEE-754 bits.
         double value = (raw & 2) != 0 ? raw >> 2 : Double.longBitsToDouble((long) (raw & ~3) << 32);
-        return number((raw & 1) == 0 ? value : value / 100.0);
+        return (raw & 1) == 0 ? value : value / 100.0;
     }
 
     private static String number(double value) throws IOException {

@@ -22,9 +22,10 @@ import java.util.function.Predicate;
  */
 public final class RowBind<T> {
     public enum Duplicate { ERROR, FIRST, LAST }
+    private enum Format { CSV, XLSX, XLSB }
 
     private final Path file;
-    private final boolean excel;
+    private final Format format;
     private final Mapping<T> mapping;
     private Charset charset = StandardCharsets.UTF_8;
     private int sheetIndex;
@@ -38,10 +39,10 @@ public final class RowBind<T> {
     private RowBind(Path file, Class<T> type) {
         this.file = Objects.requireNonNull(file, "file");
         String name = file.getFileName().toString().toLowerCase(Locale.ROOT);
-        excel = name.endsWith(".xlsx") || name.endsWith(".xlsb");
-        if (!excel && !name.endsWith(".csv")) {
-            throw new IllegalArgumentException("Expected .xlsx, .xlsb or .csv: " + file);
-        }
+        if (name.endsWith(".csv")) format = Format.CSV;
+        else if (name.endsWith(".xlsx")) format = Format.XLSX;
+        else if (name.endsWith(".xlsb")) format = Format.XLSB;
+        else throw new IllegalArgumentException("Expected .xlsx, .xlsb or .csv: " + file);
         mapping = new Mapping<>(type);
     }
 
@@ -71,11 +72,11 @@ public final class RowBind<T> {
     }
 
     private void checkExcel() {
-        if (!excel) throw new IllegalStateException("CSV has no worksheets");
+        if (format == Format.CSV) throw new IllegalStateException("CSV has no worksheets");
     }
 
     public RowBind<T> charset(Charset charset) {
-        if (excel) throw new IllegalStateException("charset applies only to CSV");
+        if (format != Format.CSV) throw new IllegalStateException("charset applies only to CSV");
         this.charset = Objects.requireNonNull(charset, "charset");
         return this;
     }
@@ -265,62 +266,33 @@ public final class RowBind<T> {
         if (size < 1) throw new IllegalArgumentException("Batch size must be positive");
         Objects.requireNonNull(action);
         class Batches implements Predicate<T> {
-            List<T> rows = new ArrayList<>(Math.min(size, 8192));
+            List<T> rows;
             public boolean test(T row) {
+                if (rows == null) rows = new ArrayList<>(Math.min(size, 8192));
                 rows.add(row);
                 if (rows.size() < size) return true;
                 List<T> full = rows;
-                rows = new ArrayList<>(Math.min(size, 8192));
+                rows = null;
                 return action.test(full);
             }
         }
         Batches batches = new Batches();
         long count = scan(limit, batches);
-        if (!batches.rows.isEmpty()) action.test(batches.rows);
+        if (batches.rows != null) action.test(batches.rows);
         return count;
     }
 
     private long scan(long maximum, Predicate<? super T> action) throws IOException {
         if (reading) throw new IllegalStateException("Recursive read on the same reader");
         if (maximum == 0) return 0;
-        class Scan implements Rows {
-            final long header = headerRow;
-            Mapping.Plan<T> plan;
-            long count;
-
-            public boolean accept(long number, List<String> cells, boolean date1904) {
-                if (number < header) return true;
-                if (plan == null) {
-                    if (number != header) throw new IllegalArgumentException("Missing header row " + header);
-                    plan = mapping.compile(cells);
-                    return true;
-                }
-                if (blank(cells)) return true;
-                T obj = plan.bind(number, cells, excel, date1904);
-                count++;
-                return action.test(obj) && count < maximum;
-            }
-        }
-        Scan scan = new Scan();
+        RowScan<T> scan = new RowScan<>(mapping, headerRow, format != Format.CSV, maximum, action);
         reading = true;
         try {
-            if (excel) Excel.read(file, sheetIndex, sheetName, allowFormulas, scan);
-            else Csv.read(file, charset, scan);
-            if (scan.plan == null) throw new IllegalArgumentException("Missing header row " + scan.header);
-            return scan.count;
+            if (format == Format.CSV) Csv.read(file, charset, scan);
+            else Excel.read(file, format == Format.XLSB, sheetIndex, sheetName, allowFormulas, scan);
+            return scan.delivered();
         } finally {
             reading = false;
         }
-    }
-
-    private static boolean blank(List<String> cells) {
-        for (int i = 0; i < cells.size(); i++) {
-            if (!cells.get(i).isEmpty()) return false;
-        }
-        return true;
-    }
-
-    interface Rows {
-        boolean accept(long number, List<String> cells, boolean date1904);
     }
 }

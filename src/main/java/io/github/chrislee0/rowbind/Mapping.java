@@ -133,20 +133,24 @@ final class Mapping<T> {
         List<String> names = new ArrayList<>(header.size());
         for (String name : header) names.add(normalize(name));
         List<Column> columns = new ArrayList<>();
+        // Slot zero means ignored. Sparse rows never allocate placeholders for column gaps.
+        int[] slots = new int[header.size()];
+        int width = 1;
         for (Field field : model.fields.values()) {
             String key = field.getName();
             Rule rule = rules.get(key);
             if (rule == null) rule = new Rule(null, false, new String[]{key}, null, null);
             int index = find(names, rule);
             if (index >= 0) {
-                columns.add(new Column(field, index, rule.format, converterFor(rule, header.get(index))));
+                if (slots[index] == 0) slots[index] = width++;
+                columns.add(new Column(field, index, slots[index], rule.format, converterFor(rule, header.get(index))));
             } else if (rules.containsKey(key)) {
                 throw new IllegalArgumentException("No header for " + key + " among " + Arrays.toString(rule.aliases));
             }
         }
         if (columns.isEmpty()) throw new IllegalArgumentException("No matching writable fields");
         lastHeader = new ArrayList<>(header);
-        lastPlan = new Plan<>(model.constructor, columns);
+        lastPlan = new Plan<>(model.constructor, columns, slots, width);
         return lastPlan;
     }
 
@@ -182,12 +186,14 @@ final class Mapping<T> {
     private static final class Column {
         final Field field;
         final int index;
+        final int slot;
         final Values.Decoder decoder;
         final Function<String, String> converter;
 
-        Column(Field field, int index, DateTimeFormatter format, Function<String, String> converter) {
+        Column(Field field, int index, int slot, DateTimeFormatter format, Function<String, String> converter) {
             this.field = field;
             this.index = index;
+            this.slot = slot;
             this.converter = converter;
             field.setAccessible(true);
             decoder = Values.decoder(field.getType(), format);
@@ -197,13 +203,25 @@ final class Mapping<T> {
     static final class Plan<T> {
         private final Constructor<T> constructor;
         private final Column[] columns;
+        private final int[] slots;
+        private final int width;
 
-        Plan(Constructor<T> constructor, List<Column> columns) {
+        Plan(Constructor<T> constructor, List<Column> columns, int[] slots, int width) {
+            this.slots = slots;
+            this.width = width;
             this.constructor = constructor;
             this.columns = columns.toArray(new Column[0]);
         }
 
-        T bind(long row, List<String> cells, boolean excel, boolean date1904) {
+        int slot(int index) {
+            return index < slots.length ? slots[index] : 0;
+        }
+
+        int width() {
+            return width;
+        }
+
+        T bind(long row, String[] values, boolean excel, boolean date1904) {
             T result;
             try {
                 result = constructor.newInstance();
@@ -211,9 +229,8 @@ final class Mapping<T> {
                 throw new IllegalArgumentException("Cannot create DTO at row " + row, e);
             }
             for (Column column : columns) {
-                if (column.index >= cells.size()) continue;
-                String value = cells.get(column.index);
-                if (value.isEmpty()) continue;
+                String value = values[column.slot];
+                if (value == null) continue;
                 try {
                     if (column.converter != null) {
                         value = column.converter.apply(value);

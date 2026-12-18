@@ -40,6 +40,7 @@ public final class RowBindTest {
         Path xlsb = Files.createTempFile("rows-", ".xlsb");
         try {
             csvRecords(csv);
+            projection(csv);
             mappings(csv);
             conversions(csv);
             batches(csv);
@@ -90,6 +91,50 @@ public final class RowBindTest {
         eq("广州", reader.charset(gbk).headerRow(2).readAll().get(0).name);
         write(file, "name\n=6+1");
         eq("=6+1", RowBind.read(file, Item.class).readAll().get(0).name);
+    }
+
+    private static void projection(Path file) throws Exception {
+        RowBind<Item> reader = RowBind.read(file, Item.class)
+                .map("id", "key")
+                .map("name", v -> "id-" + v, "key");
+        write(file, "ignored,key,extra\r\nx,1,\r\nonly ignored\r\n,,\r\n,,\"\"\r\n"
+                + "\"a\"\"b\",2\r\n,,\"\"\"\"\r\n,,\"line\nbreak\"\r\n,3");
+        List<Item> rows = reader.readAll();
+        eq(6, rows.size());
+        eq(1L, rows.get(0).id);
+        eq("id-1", rows.get(0).name);
+        eq(0L, rows.get(1).id);
+        eq("default", rows.get(1).name);
+        eq("id-2", rows.get(2).name);
+        eq("default", rows.get(3).name);
+        eq("default", rows.get(4).name);
+        eq(3L, rows.get(5).id);
+        write(file, "key,bad\n1,\"broken\"suffix");
+        expect(IOException.class, reader::readAll, "record 2, field 2");
+        write(file, "key,bad\n1,unclosed\"quote");
+        expect(IOException.class, reader::readAll, "Quote in unquoted field");
+
+        // Exercise split unquoted fields, escaped quotes and CRLF around buffer boundaries.
+        for (int n : new int[]{8191, 8192, 32767, 32768, 65537}) {
+            char[] padding = new char[n - "name\n".length()];
+            Arrays.fill(padding, 'x');
+            String value = new String(padding);
+            write(file, "name\n" + value + "\r\n\"" + value + "\"\"Z\"\n" + value);
+            List<Item> items = RowBind.read(file, Item.class).readAll();
+            eq(3, items.size());
+            eq(value, items.get(0).name);
+            eq(value + "\"Z", items.get(1).name);
+            eq(value, items.get(2).name);
+        }
+        // Bigger than the verification heap if materialized as a String.
+        try (java.io.BufferedWriter out = Files.newBufferedWriter(file, StandardCharsets.UTF_8)) {
+            char[] block = new char[32768];
+            Arrays.fill(block, 'a');
+            out.write("unused,key\n\"");
+            for (int i = 0; i < 1100; i++) out.write(block);
+            out.write("\",42\n");
+        }
+        eq("id-42", reader.readAll().get(0).name);
     }
 
     private static void mappings(Path file) throws Exception {
@@ -220,6 +265,8 @@ public final class RowBindTest {
         eq("名字-1", items.get(1).name);
         eq("名字-11999", items.get(2).name);
         eq("A&\rB", items.get(3).name);
+        eq(0L, items.get(1).id);
+        eq(null, items.get(1).date);
         eq(1L, r.sheet("明细").forEach(i -> false));
         eq(4L, r.forEachBatch(2, b -> b.get(0).name.equals("名字-12000")));
         // The deliberately broken fifth record must only fail a full scan.
@@ -264,6 +311,11 @@ public final class RowBindTest {
         expect(IOException.class, () -> reader.allowFormulas(false).read(1), "disabled");
         Fixtures.workbook(file, 3, false, "<c t=\"str\"><f/><v/></c><c t=\"b\"><f/><v>0</v></c>");
         eq(1, reader.allowFormulas(true).read(1).size());
+        Fixtures.workbook(file, 3, false,
+                "<c r=\"AA4\" t=\"str\"><v>1<![CDATA[2]]><!--split-->&#51;</v></c>");
+        eq(123L, reader.read(1).get(0).id);
+        // Even a row with only unmapped inline rich text must be delivered.
+        eq(4L, RowBind.read(file, Base.class).sheet(1).limit(4).forEach(item -> true));
     }
 
     private static void binary(Path file) throws Exception {
@@ -284,6 +336,9 @@ public final class RowBindTest {
         eq(7L, items.get(1).id);
         eq("text🌟", items.get(2).name);
         eq(true, items.get(2).active);
+        eq(0L, items.get(2).id);
+        eq(3L, RowBind.read(file, Base.class).sheet(1).headerRow(3).allowFormulas(true)
+                .limit(3).forEach(item -> true));
         expect(IOException.class, reader::readAll, "明细!D7: Excel error #DIV/0!");
         BinaryFixtures.workbook(file, 3, true);
         expect(IOException.class, reader::readAll, "明细!D7");

@@ -6,82 +6,113 @@ import java.io.Reader;
 import java.nio.charset.Charset;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.List;
 
 final class Csv {
     private enum State { START, TEXT, QUOTED, AFTER_QUOTE }
 
-    private final RowBind.Rows sink;
-    private final List<String> cells = new ArrayList<>();
+    private final RowScan<?> sink;
     private final StringBuilder field = new StringBuilder();
     private State state = State.START;
     private long record = 1;
+    private int column;
     private boolean afterCR;
 
-    private Csv(RowBind.Rows sink) {
+    private Csv(RowScan<?> sink) {
         this.sink = sink;
     }
 
-    static void read(Path file, Charset charset, RowBind.Rows sink) throws IOException {
+    static void read(Path file, Charset charset, RowScan<?> sink) throws IOException {
         try (Reader in = new InputStreamReader(Files.newInputStream(file), charset.newDecoder())) {
             new Csv(sink).parse(in);
         }
     }
 
-    // Parse logical records across buffer boundaries, including newlines in quotes.
     private void parse(Reader in) throws IOException {
         char[] buffer = new char[32768];
         boolean first = true;
         int n;
         while ((n = in.read(buffer)) != -1) {
-            for (int i = 0; i < n; i++) {
-                char c = buffer[i];
-                if (first) {
-                    first = false;
-                    if (c == '\ufeff') continue;
-                }
+            int i = first && buffer[0] == '\ufeff' ? 1 : 0;
+            first = false;
+            while (i < n) {
                 if (afterCR) {
                     afterCR = false;
-                    if (c == '\n') continue;
+                    if (buffer[i] == '\n') {
+                        i++;
+                        continue;
+                    }
+                }
+                if (state == State.START || state == State.TEXT) {
+                    int start = i;
+                    while (i < n && buffer[i] != ',' && buffer[i] != '\r'
+                            && buffer[i] != '\n' && buffer[i] != '"') i++;
+                    if (i > start) {
+                        if (i < n && buffer[i] != '"' && state == State.START) {
+                            // Common case: a complete unquoted field, no intermediate copy.
+                            if (sink.wants(column)) sink.put(column, new String(buffer, start, i - start));
+                            else sink.markNonempty();
+                            if (!delimiter(buffer[i++])) return;
+                            continue;
+                        }
+                        append(buffer, start, i);
+                        state = State.TEXT;
+                    }
+                    if (i == n) break;
                 }
                 if (state == State.QUOTED) {
-                    if (c == '"') state = State.AFTER_QUOTE;
-                    else field.append(c);
-                } else if (c == ',') {
-                    endField();
-                } else if (c == '\r' || c == '\n') {
-                    if (!endRow()) return;
-                    afterCR = c == '\r';
-                } else if (c == '"') {
+                    int start = i;
+                    while (i < n && buffer[i] != '"') i++;
+                    append(buffer, start, i);
+                    if (i == n) break;
+                    i++;
+                    state = State.AFTER_QUOTE;
+                    continue;
+                }
+                char c = buffer[i++];
+                if (c == '"') {
                     if (state == State.TEXT) throw error("Quote in unquoted field");
-                    if (state == State.AFTER_QUOTE) field.append('"');
+                    if (state == State.AFTER_QUOTE) {
+                        if (sink.wants(column)) field.append('"');
+                        else sink.markNonempty();
+                    }
                     state = State.QUOTED;
                 } else {
-                    if (state == State.AFTER_QUOTE) throw error("Text after closing quote");
-                    field.append(c);
-                    state = State.TEXT;
+                    if (c != ',' && c != '\r' && c != '\n') throw error("Text after closing quote");
+                    finishField();
+                    if (!delimiter(c)) return;
                 }
             }
         }
         if (state == State.QUOTED) throw error("Unclosed quote");
-        if (state != State.START || !cells.isEmpty()) endRow();
+        if (state != State.START || column != 0) {
+            finishField();
+            sink.end(record, false);
+        }
     }
 
-    private void endField() {
-        cells.add(field.toString());
+    private void append(char[] buffer, int start, int end) {
+        if (start == end) return;
+        if (sink.wants(column)) field.append(buffer, start, end - start);
+        else sink.markNonempty();
+    }
+
+    private void finishField() {
+        if (sink.wants(column)) sink.put(column, field.toString());
         field.setLength(0);
-        state = State.START;
     }
 
-    private boolean endRow() {
-        endField();
-        boolean more = sink.accept(record++, cells, false);
-        cells.clear();
-        return more;
+    private boolean delimiter(char c) {
+        state = State.START;
+        if (c == ',') {
+            column++;
+            return true;
+        }
+        column = 0;
+        afterCR = c == '\r';
+        return sink.end(record++, false);
     }
 
     private IOException error(String message) {
-        return new IOException("CSV record " + record + ", field " + (cells.size() + 1) + ": " + message);
+        return new IOException("CSV record " + record + ", field " + (column + 1) + ": " + message);
     }
 }

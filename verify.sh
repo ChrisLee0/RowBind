@@ -1,5 +1,5 @@
 #!/bin/sh
-# Run with: sh verify.sh [stress-row-count]
+# Run with: sh verify.sh [stress-row-count|wide]
 set -eu
 cd "$(dirname "$0")"
 out=target/verify
@@ -19,7 +19,9 @@ run_check() {
     java -Xmx32m -Djava.io.tmpdir="$tmp" -cp "$out/classes" "io.github.chrislee0.rowbind.$1" "${2:-}"
 }
 run_check RowBindTest
-if [ "$#" -gt 0 ]; then
+if [ "${1:-}" = wide ]; then
+    java -Xms96m -Xmx96m -Djava.io.tmpdir="$tmp" -cp "$out/classes" io.github.chrislee0.rowbind.WideRead
+elif [ "$#" -gt 0 ]; then
     run_check LargeRead "$1"
 fi
 # Fail if a fixture or a shared-string temporary file was left behind.

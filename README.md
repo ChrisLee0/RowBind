@@ -139,6 +139,14 @@ Both Excel readers support inline and shared strings, rich text content, numbers
 
 For large inputs use callbacks. Heap usage depends on the largest record, current batch, workbook metadata and cached strings. Each Excel reader advances shared strings on demand. Beyond 4,096 entries or 262,144 UTF-16 units it backs strings and offsets with temporary files under `java.io.tmpdir`. A high string index can require reading much of that table even for a short preview. Allow disk space for the UTF-8 payload and 12 bytes per indexed string. These resource estimates assume ordinary, trusted input files.
 
+## Large files and column selection
+
+Use a DTO with only the fields you need. Header matching still includes implicit matches for every writable field. For example, a DTO containing just `id` and `name` reads those two fields even when the source has hundreds of columns. No separate projection API is required.
+
+The reader compiles the header into a column-to-slot lookup. Each scan owns a reusable buffer with one slot per distinct mapped column. Multiple fields may read the same raw value and apply independent converters. Unmapped literal cells can skip text allocation. Shared string references and formulas are still validated, and a row with data only in unmapped columns still produces an object with its initial field values. Each callback batch gets its own list.
+
 ## Verify
 
 Run `sh verify.sh` with a JDK. The standalone checks require no test framework. For a constrained-heap run use `sh verify.sh 12000000`. It generates temporary input files and verifies each object in 5,000-row batches under `-Xmx32m`. XLSX and XLSB data sets are each capped at 1,048,575 rows plus a header. The standalone suite is separate from Maven packaging.
+
+Run `sh verify.sh wide` for a 96 MiB heap benchmark of 50,000 rows and 32 columns per format, mapping 4 or all 32 columns. Each case warms up twice and reports the median of five scans. Time includes row verification and excludes input generation and database writes. CPU time and allocated bytes refer to the reading thread, with -1 for unavailable counters. Allocated bytes per row measure allocation volume, not peak memory. Compare versions using the same JVM, machine and benchmark sources.

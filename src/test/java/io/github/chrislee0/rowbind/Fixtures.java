@@ -35,6 +35,10 @@ final class Fixtures {
     }
 
     static void workbook(Path file, int n, boolean date1904, String formula) throws IOException {
+        workbook(file, n, date1904, formula, 0);
+    }
+
+    static void workbook(Path file, int n, boolean date1904, String formula, int extra) throws IOException {
         try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(file))) {
             String mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.";
             part(zip, "[Content_Types].xml", "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">"
@@ -69,9 +73,16 @@ final class Fixtures {
             out.flush();
             zip.closeEntry();
             zip.putNextEntry(new ZipEntry("xl/worksheets/b.xml"));
-            out.write(OPEN + "<row><c t=\"s\"><v>0</v></c><c t=\"s\"><v>1</v></c></row>");
+            out.write(OPEN + "<row><c t=\"s\"><v>0</v></c><c t=\"s\"><v>1</v></c>");
+            for (int j = 1; j <= extra; j++) out.write("<c t=\"inlineStr\"><is><t>c" + j + "</t></is></c>");
+            out.write("</row>");
             for (int i = 1; i <= n; i++) {
-                out.write("<row><c><v>" + i + "</v></c><c t=\"s\"><v>" + (i + 1) + "</v></c></row>");
+                out.write("<row><c><v>" + i + "</v></c><c t=\"s\"><v>" + (i + 1) + "</v></c>");
+                for (int j = 1; j <= extra; j++) {
+                    if (j % 2 == 0) out.write("<c><v>" + (i + j) + "</v></c>");
+                    else out.write("<c t=\"inlineStr\"><is><t>application-" + (i + j) + "</t></is></c>");
+                }
+                out.write("</row>");
             }
             out.write(END);
             out.flush();

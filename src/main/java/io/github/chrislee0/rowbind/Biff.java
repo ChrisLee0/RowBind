@@ -4,7 +4,6 @@ import java.io.Closeable;
 import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
@@ -12,6 +11,7 @@ import java.util.zip.ZipFile;
 final class Biff implements Closeable {
     private final InputStream input;
     private final byte[] buffer = new byte[32768];
+    private char[] text = new char[128];
     private int pos;
     private int end;
     private int remaining;
@@ -88,18 +88,23 @@ final class Biff implements Closeable {
         return wide(i32());
     }
 
-    String wide(int chars) throws IOException {
+    private int stringBytes(int chars) throws IOException {
         if (chars < 0 || chars > 65535) throw new IOException("Invalid XLSB string length " + chars);
-        int bytes = chars * 2;
-        require(bytes);
-        if (bytes <= end - pos) {
-            String text = new String(buffer, pos, bytes, StandardCharsets.UTF_16LE);
-            pos += bytes;
-            return text;
-        }
-        byte[] data = new byte[bytes];
-        for (int i = 0; i < bytes; i++) data[i] = (byte) raw();
-        return new String(data, StandardCharsets.UTF_16LE);
+        return chars * 2;
+    }
+
+    boolean skipWide() throws IOException {
+        int bytes = stringBytes(i32());
+        skip(bytes);
+        return bytes != 0;
+    }
+
+    String wide(int chars) throws IOException {
+        require(stringBytes(chars));
+        if (text.length < chars) text = new char[Math.max(chars, Math.min(65535, text.length * 2))];
+        // The length counts UTF-16 code units. raw() also handles split code units at buffer ends.
+        for (int i = 0; i < chars; i++) text[i] = (char) (raw() | raw() << 8);
+        return new String(text, 0, chars);
     }
 
     String rich() throws IOException {

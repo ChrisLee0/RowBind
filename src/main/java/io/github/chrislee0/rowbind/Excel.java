@@ -26,10 +26,9 @@ abstract class Excel {
         this.zip = zip;
     }
 
-    static void read(Path path, int index, String name, boolean allowFormulas, RowBind.Rows sink)
+    static void read(Path path, boolean binary, int index, String name, boolean allowFormulas, RowScan<?> sink)
             throws IOException {
         try (ZipFile zip = new ZipFile(path.toFile())) {
-            boolean binary = path.getFileName().toString().toLowerCase(java.util.Locale.ROOT).endsWith(".xlsb");
             Excel book = binary ? new Xlsb(zip) : new Xlsx(zip);
             book.wanted = index;
             book.wantedName = name;
@@ -50,7 +49,7 @@ abstract class Excel {
 
     abstract void select(String workbook) throws IOException, XMLStreamException;
 
-    abstract void rows(String path, SharedStrings table, RowBind.Rows sink) throws IOException, XMLStreamException;
+    abstract void rows(String path, SharedStrings table, RowScan<?> sink) throws IOException, XMLStreamException;
 
     final boolean selectSheet(String id, String name) {
         String part = worksheets.get(id);

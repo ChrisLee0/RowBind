@@ -1,5 +1,6 @@
 package io.github.chrislee0.rowbind;
 
+import java.io.BufferedInputStream;
 import java.io.Closeable;
 import java.io.IOException;
 import java.io.InputStream;
@@ -13,7 +14,7 @@ import javax.xml.stream.XMLStreamReader;
 /** One streaming cursor per open package part. */
 final class Xml implements Closeable {
     private final InputStream input;
-    final XMLStreamReader reader;
+    private final XMLStreamReader reader;
 
     static XMLInputFactory factory() {
         XMLInputFactory factory = XMLInputFactory.newFactory();
@@ -28,7 +29,7 @@ final class Xml implements Closeable {
     Xml(ZipFile zip, String path, XMLInputFactory factory) throws IOException, XMLStreamException {
         ZipEntry entry = zip.getEntry(path);
         if (entry == null) throw new IOException("Missing XLSX part: " + path);
-        input = zip.getInputStream(entry);
+        input = new BufferedInputStream(zip.getInputStream(entry), 32768);
         try {
             reader = factory.createXMLStreamReader(input);
         } catch (XMLStreamException | RuntimeException e) {
@@ -44,6 +45,18 @@ final class Xml implements Closeable {
             if (event == XMLStreamConstants.DTD) throw new XMLStreamException("DTD is disabled");
         }
         return false;
+    }
+
+    /** Advance within a known element, skipping text and closing tags of nested runs. */
+    String child(String parent) throws XMLStreamException {
+        while (true) {
+            int event = reader.next();
+            if (event == XMLStreamConstants.START_ELEMENT) return reader.getLocalName();
+            if (event == XMLStreamConstants.END_ELEMENT && parent.equals(reader.getLocalName())) return null;
+            if (event == XMLStreamConstants.END_DOCUMENT || event == XMLStreamConstants.DTD) {
+                throw new XMLStreamException("Invalid content in " + parent);
+            }
+        }
     }
 
     boolean start(String tag) {
@@ -65,16 +78,66 @@ final class Xml implements Closeable {
         throw new IOException("Missing " + name + " on " + reader.getLocalName());
     }
 
+    /** Avoid a builder for the usual single text event. StAX can split entities and long values. */
+    String text() throws XMLStreamException {
+        String first = null;
+        StringBuilder joined = null;
+        while (true) {
+            switch (reader.next()) {
+                case XMLStreamConstants.CHARACTERS:
+                case XMLStreamConstants.CDATA:
+                case XMLStreamConstants.SPACE:
+                case XMLStreamConstants.ENTITY_REFERENCE:
+                    if (first == null) first = reader.getText();
+                    else {
+                        if (joined == null) joined = new StringBuilder(first);
+                        joined.append(reader.getText());
+                    }
+                    break;
+                case XMLStreamConstants.END_ELEMENT:
+                    return joined == null ? (first == null ? "" : first) : joined.toString();
+                case XMLStreamConstants.COMMENT:
+                case XMLStreamConstants.PROCESSING_INSTRUCTION:
+                    break;
+                default: throw new XMLStreamException("Expected text content", reader.getLocation());
+            }
+        }
+    }
+
+    /** Inspect an unbound v/is element without constructing strings for its text. */
+    boolean skipValue() throws XMLStreamException {
+        boolean inText = start("v");
+        boolean phonetic = false;
+        boolean content = false;
+        int depth = 1;
+        while (depth != 0) {
+            int event = reader.next();
+            if (event == XMLStreamConstants.START_ELEMENT) {
+                depth++;
+                if (start("rPh")) phonetic = true;
+                if (start("t")) inText = !phonetic;
+            } else if (event == XMLStreamConstants.END_ELEMENT) {
+                depth--;
+                if (end("rPh")) phonetic = false;
+                if (end("t")) inText = false;
+            } else if (inText && (event == XMLStreamConstants.CHARACTERS
+                    || event == XMLStreamConstants.CDATA || event == XMLStreamConstants.SPACE)) {
+                content |= reader.getTextLength() != 0;
+            }
+        }
+        return content;
+    }
+
     /** Join rich text runs, excluding phonetic annotations. */
     String richText(String parent) throws XMLStreamException {
         String first = null;
         StringBuilder joined = null;
-        boolean phonetic = false;
-        while (next() && !end(parent)) {
-            if (start("rPh")) phonetic = true;
-            if (end("rPh")) phonetic = false;
-            if (start("t") && !phonetic) {
-                String run = unescape(reader.getElementText());
+        String tag;
+        while ((tag = child(parent)) != null) {
+            if ("rPh".equals(tag)) {
+                while (child("rPh") != null) { /* ignore phonetic annotations */ }
+            } else if ("t".equals(tag)) {
+                String run = unescape(text());
                 if (first == null) first = run;
                 else {
                     if (joined == null) joined = new StringBuilder(first);
