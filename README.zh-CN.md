@@ -1,0 +1,92 @@
+# RowBind
+
+[English](README.md)
+
+用一套接口把大型 CSV 和 XLSX 文件逐行映射到 Java 对象。支持 Java 8 及以上版本，无第三方依赖。CSV 解析器自行处理带引号的跨行记录，XLSX 解析器用 JDK 自带的 ZIP 和 StAX 读取工作簿。
+
+## 快速开始
+
+执行 `mvn package` 构建，或将 `src/main/java` 下的源码直接放到项目中。目标类需要无参构造器和可写字段。
+
+```java
+import io.github.chrislee0.rowbind.RowBind;
+import io.github.chrislee0.rowbind.RowBind.Duplicate;
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.List;
+
+class ImportUsers {
+    static class User {
+        private long id;
+        private String name;
+        private String department;
+    }
+
+    static void run(Path path) throws IOException {
+        RowBind<User> reader = RowBind.read(path, User.class)
+                .ignoreWhitespace(true)
+                .map("id", "员工编号", "User ID", "ID")
+                .map("name", Duplicate.FIRST, "姓名", "Full Name")
+                .mapPrefix("department", Duplicate.LAST, "部门", "Dept");
+
+        List<User> preview = reader.read(10);
+        long delivered = reader.forEachBatch(5000, batch -> {
+            // 在这里处理本批数据，例如调用 MyBatis 批量入库
+            System.out.println(batch.size());
+            return true;  // 返回 false 即停止
+        });
+    }
+}
+```
+
+按文件扩展名选择解析器。CSV 默认 UTF-8，可用 `.charset(Charset.forName("GB18030"))` 指定编码。支持文件开头的 BOM、逗号、CR/LF/CRLF、引号内换行和双引号转义。未加引号的字段中出现双引号会报错。
+
+## 全量、采样与停止
+
+每次读取都会重新打开文件，从所选 sheet 或 CSV 的开头开始。预览后再导入仍从第一条数据开始。正常结束、回调返回 false 或抛出异常时会关闭流并清理内部临时文件。每个线程使用独立的 reader，在两次读取之间修改配置。
+
+| 调用 | 行为 |
+| --- | --- |
+| `reader.read(20)` | 只取前 20 条数据，返回 List，本次生效 |
+| `reader.readAll()` | 收集配置范围内的所有数据，内存随结果量增长 |
+| `reader.forEach(row -> process(row))` | 逐条读取，回调返回 false 后立即停止 |
+| `reader.forEachBatch(5000, batch -> save(batch))` | 每批最多 5,000 行，最后不足一批也回调，每批使用独立 List |
+| `reader.batchSize(5000).forEachBatch(batch -> save(batch))` | 设置持续生效的批次大小，默认每批 1,000 行 |
+| `reader.limit(12000).forEachBatch(5000, batch -> save(batch))` | 记录充足且不中途停止时，依次交付 5,000、5,000、2,000 行 |
+| `reader.limit(Long.MAX_VALUE)` | 解除持续生效的行数限制 |
+| `reader.headerRow(3)` | 用 Excel 第 3 行或 CSV 第 3 条逻辑记录作表头，默认第 1 行 |
+
+表中的 `process` 和 `save` 是业务侧返回 boolean 的方法。两种回调接口均返回已交付的行数，包含触发停止的行或批次。停止后不再解析下一条记录，底层缓冲区可能已预读后续字节。如果需要在某条记录处停止，请用逐行回调。
+
+## 切换 Excel 工作表
+
+```java
+RowBind<User> book = RowBind.read(path, User.class);
+book.sheet(0).forEachBatch(5000, batch -> save(batch));
+book.sheet("归档").forEach(row -> process(row));
+List<User> sample = book.sheet(2).read(10);
+```
+
+下标从 0 开始，按工作簿顺序排列，包含隐藏工作表，跳过图表页。默认读取第一张工作表。名称精确匹配，选择结果持续生效。对 CSV 调用 `sheet` 会报错。
+
+## 表头匹配
+
+- 默认按 Java 字段名匹配，可写入私有字段和继承字段，跳过 static、final 和合成字段。需要允许反射访问，直接赋值，不调用 setter。
+- `map("id", "员工编号", "ID")` 优先找“员工编号”，找不到再找“ID”。即使“ID”在更靠左的位置，也以别名声明顺序为准。确定列后不会因某行的单元格为空改读另一列。显式映射必须命中，默认映射未命中时保留字段初始值。整张表没有任何字段命中会报错。
+- 默认忽略大小写，`caseSensitive(true)` 开启区分。用 `ignoreWhitespace(true)` 去掉表头和候选名中的空格、制表符和换行。数据中的文本不受影响。
+- `mapPrefix("name", "姓名")` 匹配以“姓名”开头的表头。全局 `prefix(true)` 对默认字段名也生效。
+- 命中的候选名对应多列时默认报错，包含忽略空白或按前缀匹配后产生的冲突。可全局设置 `duplicates(Duplicate.FIRST)` 或 `duplicates(Duplicate.LAST)`，也可在 `map`、`mapPrefix` 的字段名后传入策略。字段级优先。无关表头或尚未尝试的后备别名重复不会影响当前字段。
+- 类元数据按 Java 类缓存。每个 reader 缓存最近一次表头对应的列下标、字段和类型转换器。换表时核对列顺序，表头或规则变化时重新建立映射。
+- 跳过所有单元格均为空的数据行。缺失或空单元格保留字段初始值，空格按内容处理。类型转换错误会报告从 1 开始的行号、列号和字段名。
+
+## 支持类型和限制
+
+支持 String、Object（原始字符串）、byte、short、int、long、float、double、boolean 及其包装类、BigInteger、BigDecimal、枚举、LocalDate、LocalTime、LocalDateTime。日期时间使用 ISO 本地格式，枚举使用常量名，布尔值支持 true/false 或 1/0。Excel 日期字段还接受日期序列号，支持 1900 和 1904 两种日期系统，四舍五入到毫秒，拒绝不存在的 1900-02-29。
+
+读取 XLSX 的存储值，支持内联字符串、共享字符串、富文本内容和公式缓存结果。不会重新计算公式、渲染显示格式或向下填充合并单元格。需要保留前导零的编号请存为文本。不支持旧版 XLS、XLSB 或加密文件。
+
+大文件请用回调。堆内存主要受最大单行、当前批次、工作簿元数据及字符串缓存影响。共享字符串表会按需向前解析，超过 4,096 项或 262,144 个 UTF-16 单元后，将字符串和索引写到 `java.io.tmpdir` 下的临时文件。即使只读取前几行，若引用靠后的字符串，也可能需要解析共享字符串表的大部分内容。请为 UTF-8 文本和每项 12 字节的索引留出磁盘空间。这些估算适用于正常可信的输入文件。
+
+## 运行验证
+
+在 JDK 环境执行 `sh verify.sh`。执行 `sh verify.sh 12000000` 可额外生成临时样本，限制堆为 32 MB，每批 5,000 行，逐条核对 1,200 万条 CSV 和 1,048,575 条 XLSX 数据。XLSX 另有一行表头。验证程序独立于 Maven 打包，无需测试框架。

@@ -1,0 +1,202 @@
+package io.github.chrislee0.rowbind;
+
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+
+import io.github.chrislee0.rowbind.RowBind.Duplicate;
+
+final class Mapping<T> {
+    // ClassValue follows the DTO's classloader lifetime, including application redeploys.
+    private static final ClassValue<Model<?>> MODELS = new ClassValue<Model<?>>() {
+        protected Model<?> computeValue(Class<?> type) {
+            return new Model<>(type);
+        }
+    };
+
+    private static final class Model<T> {
+        final Constructor<T> constructor;
+        final Map<String, Field> fields = new LinkedHashMap<>();
+
+        Model(Class<T> type) {
+            try {
+                constructor = type.getDeclaredConstructor();
+                constructor.setAccessible(true);
+            } catch (NoSuchMethodException e) {
+                throw new IllegalArgumentException(type.getName() + " needs a no-argument constructor", e);
+            }
+            for (Class<?> c = type; c != Object.class; c = c.getSuperclass()) {
+                for (Field f : c.getDeclaredFields()) {
+                    int mods = f.getModifiers();
+                    if (!Modifier.isStatic(mods) && !Modifier.isFinal(mods) && !f.isSynthetic()) {
+                        fields.putIfAbsent(f.getName(), f);
+                    }
+                }
+            }
+        }
+    }
+
+    private static final class Rule {
+        final Duplicate policy;
+        final boolean prefix;
+        final String[] aliases;
+
+        Rule(Duplicate policy, boolean prefix, String[] aliases) {
+            this.policy = policy;
+            this.prefix = prefix;
+            this.aliases = aliases.clone();
+        }
+    }
+
+    private final Model<T> model;
+    private final Map<String, Rule> rules = new LinkedHashMap<>();
+    // Retain only the last layout. A workbook may have many unrelated worksheets.
+    private List<String> lastHeader;
+    private Plan<T> lastPlan;
+    private boolean caseSensitive;
+    private boolean ignoreWhitespace;
+    private boolean prefix;
+    private Duplicate duplicates = Duplicate.ERROR;
+
+    @SuppressWarnings("unchecked")
+    Mapping(Class<T> type) {
+        model = (Model<T>) MODELS.get(type);
+    }
+
+    void caseSensitive(boolean enabled) {
+        caseSensitive = enabled;
+        lastPlan = null;
+    }
+
+    void ignoreWhitespace(boolean enabled) {
+        ignoreWhitespace = enabled;
+        lastPlan = null;
+    }
+
+    void prefix(boolean enabled) {
+        prefix = enabled;
+        lastPlan = null;
+    }
+
+    void duplicates(Duplicate policy) {
+        duplicates = Objects.requireNonNull(policy);
+        lastPlan = null;
+    }
+
+    void add(String field, Duplicate policy, boolean startsWith, String[] aliases) {
+        if (!model.fields.containsKey(field)) throw new IllegalArgumentException("Unknown writable field: " + field);
+        if (aliases.length == 0) throw new IllegalArgumentException("Missing aliases for " + field);
+        for (String alias : aliases) {
+            if (alias == null || alias.isEmpty()) throw new IllegalArgumentException("Empty alias for " + field);
+        }
+        rules.put(field, new Rule(policy, startsWith, aliases));
+        lastPlan = null;
+    }
+
+    private String normalize(String text) {
+        if (ignoreWhitespace) {
+            StringBuilder out = new StringBuilder(text.length());
+            for (int i = 0; i < text.length(); i++) {
+                char c = text.charAt(i);
+                if (!Character.isWhitespace(c) && !Character.isSpaceChar(c)) out.append(c);
+            }
+            text = out.toString();
+        }
+        return caseSensitive ? text : text.toLowerCase(Locale.ROOT);
+    }
+
+    Plan<T> compile(List<String> header) {
+        if (lastPlan != null && header.equals(lastHeader)) return lastPlan;
+        List<String> names = new ArrayList<>(header.size());
+        for (String name : header) names.add(normalize(name));
+        List<Column> columns = new ArrayList<>();
+        for (Field field : model.fields.values()) {
+            String key = field.getName();
+            Rule rule = rules.get(key);
+            if (rule == null) rule = new Rule(null, false, new String[]{key});
+            int index = find(names, rule);
+            if (index >= 0) {
+                columns.add(new Column(field, index));
+            } else if (rules.containsKey(key)) {
+                throw new IllegalArgumentException("No header for " + key + " among " + Arrays.toString(rule.aliases));
+            }
+        }
+        if (columns.isEmpty()) throw new IllegalArgumentException("No matching writable fields");
+        lastHeader = new ArrayList<>(header);
+        lastPlan = new Plan<>(model.constructor, columns);
+        return lastPlan;
+    }
+
+    private int find(List<String> names, Rule rule) {
+        Duplicate policy = rule.policy == null ? duplicates : rule.policy;
+        for (String alias : rule.aliases) {
+            String target = normalize(alias);
+            if (target.isEmpty()) throw new IllegalArgumentException("Empty normalized alias");
+            int found = -1;
+            for (int i = 0; i < names.size(); i++) {
+                String name = names.get(i);
+                if ((prefix || rule.prefix) ? name.startsWith(target) : name.equals(target)) {
+                    if (policy == Duplicate.FIRST) return i;
+                    if (found >= 0 && policy == Duplicate.ERROR) {
+                        throw new IllegalArgumentException("Ambiguous header '" + alias + "' at columns "
+                                + (found + 1) + " and " + (i + 1));
+                    }
+                    found = i;
+                }
+            }
+            if (found >= 0) return found;
+        }
+        return -1;
+    }
+
+    private static final class Column {
+        final Field field;
+        final int index;
+        final Values.Decoder decoder;
+
+        Column(Field field, int index) {
+            this.field = field;
+            this.index = index;
+            field.setAccessible(true);
+            decoder = Values.decoder(field.getType());
+        }
+    }
+
+    static final class Plan<T> {
+        private final Constructor<T> constructor;
+        private final Column[] columns;
+
+        Plan(Constructor<T> constructor, List<Column> columns) {
+            this.constructor = constructor;
+            this.columns = columns.toArray(new Column[0]);
+        }
+
+        T bind(long row, List<String> cells, boolean excel, boolean date1904) {
+            T result;
+            try {
+                result = constructor.newInstance();
+            } catch (ReflectiveOperationException e) {
+                throw new IllegalArgumentException("Cannot create DTO at row " + row, e);
+            }
+            for (Column column : columns) {
+                if (column.index >= cells.size()) continue;
+                String value = cells.get(column.index);
+                if (value.isEmpty()) continue;
+                try {
+                    column.field.set(result, column.decoder.decode(value, excel, date1904));
+                } catch (IllegalAccessException | RuntimeException e) {
+                    throw new IllegalArgumentException("Row " + row + ", column " + (column.index + 1)
+                            + ", field " + column.field.getName() + ": invalid value", e);
+                }
+            }
+            return result;
+        }
+    }
+}
