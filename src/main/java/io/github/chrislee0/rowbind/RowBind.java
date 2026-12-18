@@ -33,19 +33,26 @@ public final class RowBind<T> {
     private long limit = Long.MAX_VALUE;
     private long headerRow = 1;
     private boolean reading;
+    private boolean allowFormulas;
 
     private RowBind(Path file, Class<T> type) {
         this.file = Objects.requireNonNull(file, "file");
         String name = file.getFileName().toString().toLowerCase(Locale.ROOT);
-        excel = name.endsWith(".xlsx");
+        excel = name.endsWith(".xlsx") || name.endsWith(".xlsb");
         if (!excel && !name.endsWith(".csv")) {
-            throw new IllegalArgumentException("Expected .xlsx or .csv: " + file);
+            throw new IllegalArgumentException("Expected .xlsx, .xlsb or .csv: " + file);
         }
         mapping = new Mapping<>(type);
     }
 
     public static <T> RowBind<T> read(Path file, Class<T> type) {
         return new RowBind<>(file, type);
+    }
+
+    /** Opt in to valid cached Excel formula results. Never executes formulas. CSV is unaffected. */
+    public RowBind<T> allowFormulas(boolean enabled) {
+        allowFormulas = enabled;
+        return this;
     }
 
     /** Select by zero-based worksheet index in workbook order. */
@@ -297,7 +304,7 @@ public final class RowBind<T> {
         Scan scan = new Scan();
         reading = true;
         try {
-            if (excel) Xlsx.read(file, sheetIndex, sheetName, scan);
+            if (excel) Excel.read(file, sheetIndex, sheetName, allowFormulas, scan);
             else Csv.read(file, charset, scan);
             if (scan.plan == null) throw new IllegalArgumentException("Missing header row " + scan.header);
             return scan.count;

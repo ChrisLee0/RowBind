@@ -23,12 +23,15 @@ final class SharedStrings implements Closeable {
     private int chars;
     private int count;
     private Xml xml;
+    private final boolean binary;
+    private Biff biff;
     private StringStore store;
 
-    SharedStrings(ZipFile zip, String path, XMLInputFactory factory) {
+    SharedStrings(ZipFile zip, String path, XMLInputFactory factory, boolean binary) {
         this.zip = zip;
         this.path = path;
         this.factory = factory;
+        this.binary = binary;
     }
 
     String get(int index) throws IOException, XMLStreamException {
@@ -40,10 +43,7 @@ final class SharedStrings implements Closeable {
             cache(index, value);
             return value;
         }
-        if (xml == null) xml = new Xml(zip, path, factory);
-        while (xml.next()) {
-            if (!xml.start("si")) continue;
-            value = xml.richText("si");
+        while ((value = nextString()) != null) {
             if (store == null && (count >= MAX_ENTRIES || chars + value.length() > MAX_CHARS)) {
                 store = new StringStore();
                 // Access order differs from SST order. Preserve numeric IDs on disk.
@@ -55,6 +55,22 @@ final class SharedStrings implements Closeable {
             if (id == index) return value;
         }
         throw new IOException("Missing shared string " + index);
+    }
+
+    private String nextString() throws IOException, XMLStreamException {
+        if (binary) {
+            if (biff == null) biff = new Biff(zip, path);
+            int type;
+            while ((type = biff.next()) >= 0) {
+                if (type == 19) return biff.rich(); // BrtSSTItem
+            }
+        } else {
+            if (xml == null) xml = new Xml(zip, path, factory);
+            while (xml.next()) {
+                if (xml.start("si")) return xml.richText("si");
+            }
+        }
+        return null;
     }
 
     private void cache(int index, String value) {
@@ -69,6 +85,7 @@ final class SharedStrings implements Closeable {
     @Override public void close() throws IOException {
         try {
             if (xml != null) xml.close();
+            if (biff != null) biff.close();
         } finally {
             if (store != null) store.close();
         }

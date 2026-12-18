@@ -18,6 +18,7 @@ public final class LargeRead {
         int excelRows = Math.min(n, 1048575);
         Path csv = Files.createTempFile("large-", ".csv");
         Path book = Files.createTempFile("large-", ".xlsx");
+        Path binary = Files.createTempFile("large-", ".xlsb");
         try {
             try (BufferedWriter out = Files.newBufferedWriter(csv, StandardCharsets.UTF_8)) {
                 out.write("id,name\n");
@@ -26,9 +27,12 @@ public final class LargeRead {
             verify(csv, n);
             Fixtures.workbook(book, excelRows, false);
             verify(book, excelRows);
+            BinaryFixtures.workbook(binary, excelRows, false);
+            verify(binary, excelRows);
         } finally {
             Files.deleteIfExists(csv);
             Files.deleteIfExists(book);
+            Files.deleteIfExists(binary);
         }
     }
 

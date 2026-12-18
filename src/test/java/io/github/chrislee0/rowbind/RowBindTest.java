@@ -37,16 +37,20 @@ public final class RowBindTest {
     public static void main(String[] args) throws Exception {
         Path csv = Files.createTempFile("rows-", ".csv");
         Path xlsx = Files.createTempFile("rows-", ".xlsx");
+        Path xlsb = Files.createTempFile("rows-", ".xlsb");
         try {
             csvRecords(csv);
             mappings(csv);
             conversions(csv);
             batches(csv);
             excel(xlsx);
+            formulas(xlsx);
+            binary(xlsb);
             System.out.println(checks + " checks passed");
         } finally {
             Files.deleteIfExists(csv);
             Files.deleteIfExists(xlsx);
+            Files.deleteIfExists(xlsb);
         }
     }
 
@@ -84,6 +88,8 @@ public final class RowBindTest {
         Charset gbk = Charset.forName("GBK");
         Files.write(file, "标题\nname\n广州".getBytes(gbk));
         eq("广州", reader.charset(gbk).headerRow(2).readAll().get(0).name);
+        write(file, "name\n=6+1");
+        eq("=6+1", RowBind.read(file, Item.class).readAll().get(0).name);
     }
 
     private static void mappings(Path file) throws Exception {
@@ -206,7 +212,8 @@ public final class RowBindTest {
         eq(12000L, r.forEachBatch(5000, b -> true));
         eq(5000L, r.forEachBatch(5000, b -> false));
         eq("名字-1", r.sheet("Users").read(1).get(0).name);
-        List<Item> items = r.sheet(1).read(4);
+        expect(IOException.class, () -> r.sheet(1).read(4), "明细!AA4");
+        List<Item> items = r.allowFormulas(true).read(4);
         eq(7L, items.get(0).id);
         eq(LocalDateTime.of(1900, 3, 1, 12, 0), items.get(0).date);
         eq("名字-12000", items.get(0).name);
@@ -223,7 +230,7 @@ public final class RowBindTest {
         expect(IllegalArgumentException.class, () -> r.sheet(2).readAll(), "Worksheet");
         Fixtures.workbook(file, 10, true);
         eq(LocalDateTime.of(1904, 3, 2, 12, 0), r.sheet(1).read(1).get(0).date);
-        RowBind<Event> book = RowBind.read(file, Event.class).sheet("明细")
+        RowBind<Event> book = RowBind.read(file, Event.class).sheet("明细").allowFormulas(true)
                 .map("due", dateFormat("dd-MM-yyyy"), v -> {
                     eq("61.5", v);
                     return "25-12-2026";
@@ -233,10 +240,54 @@ public final class RowBindTest {
                     return v;
                 });
         eq(LocalDate.of(2026, 12, 25), book.read(1).get(0).due);
-        eq("名字-1", RowBind.read(file, Event.class).sheet(1).headerRow(4)
+        eq("名字-1", RowBind.read(file, Event.class).sheet(1).allowFormulas(true).headerRow(4)
                 .map("name", "名字-10").read(1).get(0).name);
         expect(IllegalArgumentException.class, () -> book.headerRow(3).read(1), "Missing header row 3");
         eq("_x0041_", Xml.unescape("_x005F_x0041_"));
+    }
+
+    private static void formulas(Path file) throws Exception {
+        RowBind<Item> reader = RowBind.read(file, Item.class).sheet(1);
+        // Unmapped B4 is still checked, including for header previews.
+        Fixtures.workbook(file, 3, false, "<c t=\"e\"><f>1/0</f><v>#DIV/0!</v></c>");
+        expect(IOException.class, () -> reader.read(1), "明细!B4");
+        reader.allowFormulas(true);
+        expect(IOException.class, () -> reader.read(1), "#DIV/0!");
+        for (String invalid : Arrays.asList("<c><f>6+1</f></c>", "<c><f/><v/></c>",
+                "<c t=\"b\"><f/><v>4</v></c>", "<c><f/><v>NaN</v></c>",
+                "<c t=\"str\"><f/></c>", "<c t=\"s\"><f/><v>999</v></c>")) {
+            Fixtures.workbook(file, 3, false, invalid);
+            expect(IOException.class, () -> reader.read(1), "明细!B4");
+        }
+        Fixtures.workbook(file, 3, false, "<c r=\"AA4\" t=\"str\"><f t=\"shared\" si=\"1\"/><v>31</v></c>");
+        eq(31L, reader.read(1).get(0).id);
+        expect(IOException.class, () -> reader.allowFormulas(false).read(1), "disabled");
+        Fixtures.workbook(file, 3, false, "<c t=\"str\"><f/><v/></c><c t=\"b\"><f/><v>0</v></c>");
+        eq(1, reader.allowFormulas(true).read(1).size());
+    }
+
+    private static void binary(Path file) throws Exception {
+        BinaryFixtures.workbook(file, 12000, false);
+        RowBind<Item> reader = RowBind.read(file, Item.class);
+        eq(12000L, reader.forEachBatch(5000, b -> true));
+        eq(5000L, reader.forEachBatch(5000, b -> false));
+        eq("名字-1", reader.sheet("Users").read(1).get(0).name);
+        reader.sheet("明细").headerRow(3);
+        eq(1L, reader.forEach(row -> false));
+        expect(IOException.class, reader::readAll, "明细!AA5");
+        List<Item> items = reader.sheet(1).allowFormulas(true).read(3);
+        eq("名字-12000", items.get(0).name);
+        eq(-9L, items.get(0).id);
+        eq(true, items.get(0).active);
+        eq(LocalDateTime.of(1904, 3, 2, 12, 0), items.get(0).date);
+        eq("名字-1", items.get(1).name);
+        eq(7L, items.get(1).id);
+        eq("text🌟", items.get(2).name);
+        eq(true, items.get(2).active);
+        expect(IOException.class, reader::readAll, "明细!D7: Excel error #DIV/0!");
+        BinaryFixtures.workbook(file, 3, true);
+        expect(IOException.class, reader::readAll, "明细!D7");
+        eq("名字-3!", reader.map("name", s -> s + "!", "Name").read(1).get(0).name);
     }
 
     private static void write(Path file, String text) throws IOException {

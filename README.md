@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md)
 
-Read CSV and XLSX files into Java objects using the same API. Java 8+, no third-party dependencies. The CSV parser reads logical records across character buffers. The XLSX reader opens individual ZIP entries and uses the JDK's StAX parser.
+Read CSV, XLSX and XLSB files into Java objects using the same API. Java 8+, no third-party dependencies. The CSV parser reads logical records across character buffers. Excel readers open individual ZIP entries. XLSX uses JDK StAX and XLSB streams binary records directly.
 
 ## Start here
 
@@ -107,16 +107,38 @@ static RowBind<Task> tasks(Path path) {
 - Otherwise the reader's global `BiFunction<String, String, String>` receives the raw text and the actual selected header, preserving its case, spaces and line breaks. This applies to implicit mappings such as `id` and fields with only a date format, such as `updated`.
 - Missing and empty input cells skip conversion. Returning null or an empty string keeps the field initializer. Conversion and parsing exceptions include row, column and field, with the original cause attached.
 - Both `map` and `mapPrefix` take optional arguments in this order — duplicate policy, DateTimeFormatter, converter, then aliases. With a converter or format but no aliases, the field name is the required header. Repeating a mapping replaces the entire rule.
-- `RowBind.dateFormat(pattern)` creates a strict formatter once, accepting `yyyy` and `uuuu`. You can also pass your own DateTimeFormatter. Formats apply to LocalDate, LocalTime and LocalDateTime. A date alone maps to midnight for LocalDateTime. An explicit format parses the converted text in both CSV and XLSX. For Excel serial dates, omit the format to use automatic epoch conversion.
+- `RowBind.dateFormat(pattern)` creates a strict formatter once, accepting `yyyy` and `uuuu`. You can also pass your own DateTimeFormatter. Formats apply to LocalDate, LocalTime and LocalDateTime. A date alone maps to midnight for LocalDateTime. An explicit format parses the converted text in CSV, XLSX and XLSB. For Excel serial dates, omit the format to use automatic epoch conversion.
+
+## Excel formulas
+
+Both Excel readers reject formula cells by default. To accept stored results, enable the option before reading.
+
+```java
+RowBind<User> reader = RowBind.read(path, User.class)
+        .sheet("Users")
+        .allowFormulas(true);
+
+reader.forEachBatch(5000, batch -> save(batch));
+```
+
+| Encountered cell | Default | With `allowFormulas(true)` |
+| --- | --- | --- |
+| Literal value | Read | Read |
+| Formula with a valid stored result | Throw IOException | Pass the result through the usual conversion pipeline |
+| Missing or malformed result, or Excel error such as `#DIV/0!` | Throw IOException | Throw IOException |
+
+The exception identifies the worksheet and cell, for example `Formula at Users!AA4`. The check runs while streaming each visited row, including introductory rows, headers and unmapped columns. Other sheets and records after a stop are not scanned. Earlier batches may already have been delivered. Use a transaction or staging table if you require atomic imports.
+
+RowBind never runs formula code or refreshes external links. It cannot detect stale cached values, including placeholder zeros. Recalculate and save the workbook first if freshness matters. A cached empty string is a valid text result and follows the empty-cell rule. Literal text beginning with `=` is unchanged, including in CSV. Call `allowFormulas(false)` to restore the default.
 
 ## Types and limits
 
 Supported field types include String, Object (raw string), byte/short/int/long/float/double/boolean and their wrappers, BigInteger, BigDecimal, enums, LocalDate, LocalTime and LocalDateTime. Use ISO local dates and times, enum constant names, and true/false or 1/0 for booleans. Excel date targets also accept serials with the workbook's 1900 or 1904 epoch, rounded to milliseconds. The fictitious 1900-02-29 is rejected.
 
-XLSX reads stored values, including inline and shared rich text and cached formula results. It does not evaluate formulas, render styles, propagate merged cells, or read legacy XLS, XLSB or encrypted workbooks. Numeric strings reflect stored values, so use text cells for IDs with leading zeros.
+Both Excel readers support inline and shared strings, rich text content, numbers, booleans and date serials. RowBind does not render styles, propagate merged cells, or read legacy XLS or encrypted workbooks. Numeric strings reflect stored values, so use text cells for IDs with leading zeros.
 
-For large inputs use callbacks. Heap usage depends on the largest record, current batch, workbook metadata and cached strings. The XLSX reader advances shared strings on demand. Beyond 4,096 entries or 262,144 UTF-16 units it backs strings and offsets with temporary files under `java.io.tmpdir`. A high string index can require reading much of that table even for a short preview. Allow disk space for the UTF-8 payload and 12 bytes per indexed string. These resource estimates assume ordinary, trusted input files.
+For large inputs use callbacks. Heap usage depends on the largest record, current batch, workbook metadata and cached strings. Each Excel reader advances shared strings on demand. Beyond 4,096 entries or 262,144 UTF-16 units it backs strings and offsets with temporary files under `java.io.tmpdir`. A high string index can require reading much of that table even for a short preview. Allow disk space for the UTF-8 payload and 12 bytes per indexed string. These resource estimates assume ordinary, trusted input files.
 
 ## Verify
 
-Run `sh verify.sh` with a JDK. The standalone checks require no test framework. For a constrained-heap run use `sh verify.sh 12000000`. It generates temporary input files and verifies each object in 5,000-row batches under `-Xmx32m`. XLSX data is capped at 1,048,575 rows plus a header. The standalone suite is separate from Maven packaging.
+Run `sh verify.sh` with a JDK. The standalone checks require no test framework. For a constrained-heap run use `sh verify.sh 12000000`. It generates temporary input files and verifies each object in 5,000-row batches under `-Xmx32m`. XLSX and XLSB data sets are each capped at 1,048,575 rows plus a header. The standalone suite is separate from Maven packaging.

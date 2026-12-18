@@ -13,17 +13,17 @@ import java.util.zip.ZipOutputStream;
 final class Fixtures {
     private static final String SHEET_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
     private static final String REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-    private static final String RELS = "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">";
+    static final String RELS = "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">";
     private static final String OPEN = "<worksheet xmlns=\"" + SHEET_NS + "\"><sheetData>";
     private static final String END = "</sheetData></worksheet>";
 
     private Fixtures() {}
 
-    private static String rel(String id, String type, String target) {
+    static String rel(String id, String type, String target) {
         return "<Relationship Id=\"" + id + "\" Type=\"" + REL_NS + "/" + type + "\" Target=\"" + target + "\"/>";
     }
 
-    private static void part(ZipOutputStream zip, String name, String text) throws IOException {
+    static void part(ZipOutputStream zip, String name, String text) throws IOException {
         zip.putNextEntry(new ZipEntry(name));
         zip.write(text.getBytes(StandardCharsets.UTF_8));
         zip.closeEntry();
@@ -31,6 +31,10 @@ final class Fixtures {
 
     // Use nonsequential IDs, relative and absolute targets, and different column orders.
     static void workbook(Path file, int n, boolean date1904) throws IOException {
+        workbook(file, n, date1904, "<c r=\"AA4\"><f>6+1</f><v>7.0</v></c>");
+    }
+
+    static void workbook(Path file, int n, boolean date1904, String formula) throws IOException {
         try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(file))) {
             String mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.";
             part(zip, "[Content_Types].xml", "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">"
@@ -51,7 +55,7 @@ final class Fixtures {
                     + "<row><c t=\"inlineStr\"><is><t>name</t></is></c><c r=\"AA1\" t=\"inlineStr\"><is><t>ID</t></is></c>"
                     + "<c t=\"inlineStr\"><is><t>date</t></is></c></row>"
                     + "<row r=\"4\"><c t=\"s\"><v>" + (n + 1) + "</v></c>"
-                    + "<c r=\"AA4\"><f>6+1</f><v>7.0</v></c><c><v>61.5</v></c></row>"
+                    + formula + "<c r=\"AB4\"><v>61.5</v></c></row>"
                     + "<row><c t=\"s\"><v>2</v></c></row>"
                     + "<row><c t=\"s\"><v>" + n + "</v></c></row>"
                     + "<row><c t=\"inlineStr\"><is><r><t>A&amp;</t></r><rPh><t>skip</t></rPh>"

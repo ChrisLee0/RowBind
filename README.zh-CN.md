@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-用一套接口把大型 CSV 和 XLSX 文件逐行映射到 Java 对象。支持 Java 8 及以上版本，无第三方依赖。CSV 解析器自行处理带引号的跨行记录，XLSX 解析器用 JDK 自带的 ZIP 和 StAX 读取工作簿。
+用一套接口把大型 CSV、XLSX 和 XLSB 文件逐行映射到 Java 对象。支持 Java 8 及以上版本，无第三方依赖。CSV 解析器自行处理带引号的跨行记录，Excel 解析器用 JDK 自带的 ZIP 打开各个部件，XLSX 通过 StAX 读取 XML，XLSB 逐条解析二进制记录。
 
 ## 快速开始
 
@@ -107,16 +107,38 @@ static RowBind<Task> tasks(Path path) {
 - 其他字段调用当前 reader 的全局 `BiFunction<String, String, String>`。第一个参数为原始文本，第二个是实际选中列的原始表头，保留大小写、空格和换行。按字段名自动匹配的 `id` 和只指定日期格式的 `updated` 都会使用全局转换器。
 - 空单元格和缺失单元格跳过转换。转换器返回 null 或空字符串时保留字段初始值。转换或解析失败时，异常会带行号、列号、字段名，并保留原始异常。
 - `map` 和 `mapPrefix` 的可选参数依次为重复列策略、DateTimeFormatter、转换器、候选表头。传入格式或转换器后可省略候选表头，此时要求匹配字段名。同一字段重复配置时，最后一次配置替换整条规则。
-- `RowBind.dateFormat(pattern)` 在配置时创建严格校验的格式器，支持 `yyyy` 和 `uuuu`。也可直接传入自己的 DateTimeFormatter。支持 LocalDate、LocalTime 和 LocalDateTime，仅含日期的格式映射到 LocalDateTime 时，时间取零点。显式格式对 CSV 和 XLSX 的转换结果均按文本解析。若 Excel 存的是日期序列号，省略格式即可按工作簿日期系统自动转换。
+- `RowBind.dateFormat(pattern)` 在配置时创建严格校验的格式器，支持 `yyyy` 和 `uuuu`。也可直接传入自己的 DateTimeFormatter。支持 LocalDate、LocalTime 和 LocalDateTime，仅含日期的格式映射到 LocalDateTime 时，时间取零点。显式格式对 CSV、XLSX 和 XLSB 的转换结果均按文本解析。若 Excel 存的是日期序列号，省略格式即可按工作簿日期系统自动转换。
+
+## Excel 公式
+
+XLSX、XLSB 默认遇到公式就报错。若接受文件中已保存的公式结果，可在读取前显式开启。
+
+```java
+RowBind<User> reader = RowBind.read(path, User.class)
+        .sheet("Users")
+        .allowFormulas(true);
+
+reader.forEachBatch(5000, batch -> save(batch));
+```
+
+| 遇到的单元格 | 默认行为 | 开启 `allowFormulas(true)` |
+| --- | --- | --- |
+| 普通值 | 正常读取 | 正常读取 |
+| 公式有有效的已保存结果 | 抛出 IOException | 对结果执行正常的文本转换和类型转换 |
+| 公式结果缺失、损坏或为 `#DIV/0!` 等 Excel 错误 | 抛出 IOException | 抛出 IOException |
+
+异常会指出工作表和单元格，例如 `Formula at Users!AA4`。读取时会检查实际经过的行，包含表头前的说明行、表头和未映射列。未选择的工作表和提前停止后的记录不会扫描。报错前的批次可能已交付，如果要求整批导入成功或全部回滚，请使用事务或暂存表。
+
+RowBind 不执行公式，也不刷新外部链接。无法判断缓存是否过期，也无法识别某些生成工具写入的占位零值。如果需要最新计算结果，请先重新计算并保存工作簿。公式明确返回的空字符串按空单元格处理。以 `=` 开头的普通文本（包括 CSV）保持原样。调用 `allowFormulas(false)` 可恢复默认行为。
 
 ## 支持类型和限制
 
 支持 String、Object（原始字符串）、byte、short、int、long、float、double、boolean 及其包装类、BigInteger、BigDecimal、枚举、LocalDate、LocalTime、LocalDateTime。日期时间使用 ISO 本地格式，枚举使用常量名，布尔值支持 true/false 或 1/0。Excel 日期字段还接受日期序列号，支持 1900 和 1904 两种日期系统，四舍五入到毫秒，拒绝不存在的 1900-02-29。
 
-读取 XLSX 的存储值，支持内联字符串、共享字符串、富文本内容和公式缓存结果。不会重新计算公式、渲染显示格式或向下填充合并单元格。需要保留前导零的编号请存为文本。不支持旧版 XLS、XLSB 或加密文件。
+XLSX 和 XLSB 均支持内联字符串、共享字符串、富文本内容、数值、布尔值和日期序列号。不会渲染显示格式或向下填充合并单元格。需要保留前导零的编号请存为文本。不支持旧版 XLS 或加密文件。
 
 大文件请用回调。堆内存主要受最大单行、当前批次、工作簿元数据及字符串缓存影响。共享字符串表会按需向前解析，超过 4,096 项或 262,144 个 UTF-16 单元后，将字符串和索引写到 `java.io.tmpdir` 下的临时文件。即使只读取前几行，若引用靠后的字符串，也可能需要解析共享字符串表的大部分内容。请为 UTF-8 文本和每项 12 字节的索引留出磁盘空间。这些估算适用于正常可信的输入文件。
 
 ## 运行验证
 
-在 JDK 环境执行 `sh verify.sh`。执行 `sh verify.sh 12000000` 可额外生成临时样本，限制堆为 32 MB，每批 5,000 行，逐条核对 1,200 万条 CSV 和 1,048,575 条 XLSX 数据。XLSX 另有一行表头。验证程序独立于 Maven 打包，无需测试框架。
+在 JDK 环境执行 `sh verify.sh`。执行 `sh verify.sh 12000000` 可额外生成临时样本，限制堆为 32 MB，每批 5,000 行，逐条核对 1,200 万条 CSV 数据以及 XLSX、XLSB 各 1,048,575 条数据。两个 Excel 文件均另有一行表头。验证程序独立于 Maven 打包，无需测试框架。
