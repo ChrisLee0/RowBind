@@ -5,13 +5,17 @@ import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 
 import static io.github.chrislee0.rowbind.RowBind.Duplicate.*;
+import static io.github.chrislee0.rowbind.RowBind.dateFormat;
 
 public final class RowBindTest {
     static class Base { long id; }
@@ -19,6 +23,13 @@ public final class RowBindTest {
         private String name = "default";
         LocalDateTime date;
         boolean active;
+    }
+
+    static class Event extends Base {
+        LocalDate due;
+        LocalDateTime created;
+        LocalTime start;
+        String name = "initial";
     }
 
     private static int checks;
@@ -29,6 +40,7 @@ public final class RowBindTest {
         try {
             csvRecords(csv);
             mappings(csv);
+            conversions(csv);
             batches(csv);
             excel(xlsx);
             System.out.println(checks + " checks passed");
@@ -102,6 +114,74 @@ public final class RowBindTest {
         eq("default", auto.map("name", "new", "old").readAll().get(0).name);
     }
 
+    private static void conversions(Path file) throws Exception {
+        write(file, "\"report\ncaption\"\nnotes\nID,Due,Created,Start,Name,Unused\n"
+                + " #42 ,D=29/02/2024,20241201,19.05,  Chris  ,ignored\n");
+        List<String> seen = new ArrayList<>();
+        RowBind<Event> reader = RowBind.read(file, Event.class).headerRow(3)
+                .map("due", dateFormat("dd/MM/yyyy"), text -> {
+                    eq("D=29/02/2024", text);
+                    return text.substring(2);
+                }, "Deadline", "Due")
+                .map("created", dateFormat("uuuuMMdd"))
+                .map("start", dateFormat("HH.mm"))
+                .map("name", String::trim)
+                .globalConverter((text, header) -> {
+                    seen.add(header);
+                    if ("ID".equals(header)) {
+                        eq(" #42 ", text);
+                        return text.trim().substring(1);
+                    }
+                    return text;
+                });
+        Event event = reader.readAll().get(0);
+        eq(42L, event.id);
+        eq(LocalDate.of(2024, 2, 29), event.due);
+        eq(LocalDateTime.of(2024, 12, 1, 0, 0), event.created);
+        eq(LocalTime.of(19, 5), event.start);
+        eq("Chris", event.name);
+        java.util.Collections.sort(seen);
+        eq(Arrays.asList("Created", "ID", "Start"), seen);
+        expect(IllegalArgumentException.class, () -> reader.headerRow(0), "positive");
+
+        write(file, "Due (old),\" DUE\n (New)\",Name\nbad,value=31/12/2026,abc");
+        RowBind<Event> mixed = RowBind.read(file, Event.class).ignoreWhitespace(true)
+                .mapPrefix("due", LAST, dateFormat("dd/MM/yyyy"), "due")
+                .globalConverter((text, header) -> {
+                    if ("Name".equals(header)) return "global-" + text;
+                    eq(" DUE\n (New)", header);
+                    return text.substring(6);
+                });
+        Event first = mixed.read(1).get(0);
+        eq(LocalDate.of(2026, 12, 31), first.due);
+        eq("global-abc", first.name);
+        mixed.mapPrefix("due", LAST, dateFormat("yyyyMMdd"), text -> "20240229", "Due");
+        mixed.globalConverter((text, header) -> {
+            eq("Name", header);
+            return "new-" + text;
+        });
+        eq("new-abc", mixed.read(1).get(0).name);
+        eq(LocalDate.of(2024, 2, 29), mixed.read(1).get(0).due);
+        eq("initial", mixed.map("name", text -> null).read(1).get(0).name);
+        eq("initial", mixed.map("name", text -> "").read(1).get(0).name);
+        mixed.map("name", text -> { throw new IllegalStateException("bad name"); });
+        expect(IllegalArgumentException.class, mixed::readAll, "Row 2, column 3, field name");
+        write(file, "Name\nabc");
+        RowBind<Event> cached = RowBind.read(file, Event.class);
+        eq("abc", cached.readAll().get(0).name);
+        eq("ABC", cached.globalConverter((v, h) -> v.toUpperCase()).readAll().get(0).name);
+        eq("abc!", cached.globalConverter((v, h) -> v + "!").readAll().get(0).name);
+        expect(IllegalArgumentException.class, () -> cached.map("name", dateFormat("yyyy")).readAll(), "Date format");
+
+        write(file, "due,created\n20260229,2026/12/01 09:14");
+        RowBind<Event> dates = RowBind.read(file, Event.class)
+                .map("due", dateFormat("yyyyMMdd"))
+                .map("created", DateTimeFormatter.ofPattern("uuuu/MM/dd HH:mm"));
+        expect(IllegalArgumentException.class, dates::readAll, "Row 2, column 1, field due");
+        write(file, "due,created\n20260228,2026/12/01 09:14");
+        eq(LocalDateTime.of(2026, 12, 1, 9, 14), dates.readAll().get(0).created);
+    }
+
     private static void batches(Path file) throws Exception {
         write(file, "id\n1\n2\n3\n4\n5\n6\n");
         RowBind<Item> reader = RowBind.read(file, Item.class).batchSize(2);
@@ -143,6 +223,19 @@ public final class RowBindTest {
         expect(IllegalArgumentException.class, () -> r.sheet(2).readAll(), "Worksheet");
         Fixtures.workbook(file, 10, true);
         eq(LocalDateTime.of(1904, 3, 2, 12, 0), r.sheet(1).read(1).get(0).date);
+        RowBind<Event> book = RowBind.read(file, Event.class).sheet("明细")
+                .map("due", dateFormat("dd-MM-yyyy"), v -> {
+                    eq("61.5", v);
+                    return "25-12-2026";
+                }, "date")
+                .globalConverter((v, h) -> {
+                    if ("date".equals(h)) throw new AssertionError("Local converter should win");
+                    return v;
+                });
+        eq(LocalDate.of(2026, 12, 25), book.read(1).get(0).due);
+        eq("名字-1", RowBind.read(file, Event.class).sheet(1).headerRow(4)
+                .map("name", "名字-10").read(1).get(0).name);
+        expect(IllegalArgumentException.class, () -> book.headerRow(3).read(1), "Missing header row 3");
         eq("_x0041_", Xml.unescape("_x005F_x0041_"));
     }
 

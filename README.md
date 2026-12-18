@@ -79,6 +79,36 @@ Indices start at zero in workbook order, including hidden worksheets and skippin
 - DTO metadata is cached per class. Each reader caches the last compiled header layout, including column indices, fields and decoders. A different header order or changed matching rule triggers recompilation.
 - All-empty data records are skipped. Missing or empty cells preserve field initializers. Spaces count as content. Conversion failures report a one-based row, column and field name.
 
+## Text converters and date formats
+
+Use `headerRow(3)` to skip two introductory rows. The default is row 1. In CSV, a quoted line break stays within one logical record. The selected header and earlier records never go through converters.
+
+```java
+static class Task {
+    String name;
+    long id;
+    java.time.LocalDate due;
+    java.time.LocalDateTime updated;
+}
+
+static RowBind<Task> tasks(Path path) {
+    return RowBind.read(path, Task.class)
+            .headerRow(3)
+            .globalConverter((text, header) ->
+                    "ID".equals(header) ? text.replace("#", "").trim() : text.trim())
+            .map("name", String::trim, "Owner", "Name")
+            .map("due", RowBind.dateFormat("dd/MM/yyyy"),
+                    text -> text.replace("Due=", "").trim(), "Deadline", "Due Date")
+            .mapPrefix("updated", Duplicate.LAST, RowBind.dateFormat("yyyy-MM-dd HH:mm"), "Updated");
+}
+```
+
+- A field-level `Function<String, String>` receives the raw cell text. It replaces the global converter entirely. For example, `Due=25/12/2026` becomes `25/12/2026` before parsing as a LocalDate.
+- Otherwise the reader's global `BiFunction<String, String, String>` receives the raw text and the actual selected header, preserving its case, spaces and line breaks. This applies to implicit mappings such as `id` and fields with only a date format, such as `updated`.
+- Missing and empty input cells skip conversion. Returning null or an empty string keeps the field initializer. Conversion and parsing exceptions include row, column and field, with the original cause attached.
+- Both `map` and `mapPrefix` take optional arguments in this order — duplicate policy, DateTimeFormatter, converter, then aliases. With a converter or format but no aliases, the field name is the required header. Repeating a mapping replaces the entire rule.
+- `RowBind.dateFormat(pattern)` creates a strict formatter once, accepting `yyyy` and `uuuu`. You can also pass your own DateTimeFormatter. Formats apply to LocalDate, LocalTime and LocalDateTime. A date alone maps to midnight for LocalDateTime. An explicit format parses the converted text in both CSV and XLSX. For Excel serial dates, omit the format to use automatic epoch conversion.
+
 ## Types and limits
 
 Supported field types include String, Object (raw string), byte/short/int/long/float/double/boolean and their wrappers, BigInteger, BigDecimal, enums, LocalDate, LocalTime and LocalDateTime. Use ISO local dates and times, enum constant names, and true/false or 1/0 for booleans. Excel date targets also accept serials with the workbook's 1900 or 1904 epoch, rounded to milliseconds. The fictitious 1900-02-29 is rejected.

@@ -79,6 +79,36 @@ List<User> sample = book.sheet(2).read(10);
 - 类元数据按 Java 类缓存。每个 reader 缓存最近一次表头对应的列下标、字段和类型转换器。换表时核对列顺序，表头或规则变化时重新建立映射。
 - 跳过所有单元格均为空的数据行。缺失或空单元格保留字段初始值，空格按内容处理。类型转换错误会报告从 1 开始的行号、列号和字段名。
 
+## 文本转换器和日期格式
+
+表头默认在第 1 行。用 `headerRow(3)` 可跳过前两行说明。CSV 引号内的换行仍属于同一条逻辑记录。表头和之前的记录都不会传入转换器。
+
+```java
+static class Task {
+    String name;
+    long id;
+    java.time.LocalDate due;
+    java.time.LocalDateTime updated;
+}
+
+static RowBind<Task> tasks(Path path) {
+    return RowBind.read(path, Task.class)
+            .headerRow(3)
+            .globalConverter((text, header) ->
+                    "ID".equals(header) ? text.replace("#", "").trim() : text.trim())
+            .map("name", String::trim, "负责人", "姓名")
+            .map("due", RowBind.dateFormat("dd/MM/yyyy"),
+                    text -> text.replace("到期=", "").trim(), "截止日期", "到期日")
+            .mapPrefix("updated", Duplicate.LAST, RowBind.dateFormat("yyyy-MM-dd HH:mm"), "更新时间");
+}
+```
+
+- 字段级 `Function<String, String>` 直接接收单元格原始文本。设置了局部转换器的字段只调用局部转换器。例如 `到期=25/12/2026` 先变为 `25/12/2026`，再解析成 LocalDate。
+- 其他字段调用当前 reader 的全局 `BiFunction<String, String, String>`。第一个参数为原始文本，第二个是实际选中列的原始表头，保留大小写、空格和换行。按字段名自动匹配的 `id` 和只指定日期格式的 `updated` 都会使用全局转换器。
+- 空单元格和缺失单元格跳过转换。转换器返回 null 或空字符串时保留字段初始值。转换或解析失败时，异常会带行号、列号、字段名，并保留原始异常。
+- `map` 和 `mapPrefix` 的可选参数依次为重复列策略、DateTimeFormatter、转换器、候选表头。传入格式或转换器后可省略候选表头，此时要求匹配字段名。同一字段重复配置时，最后一次配置替换整条规则。
+- `RowBind.dateFormat(pattern)` 在配置时创建严格校验的格式器，支持 `yyyy` 和 `uuuu`。也可直接传入自己的 DateTimeFormatter。支持 LocalDate、LocalTime 和 LocalDateTime，仅含日期的格式映射到 LocalDateTime 时，时间取零点。显式格式对 CSV 和 XLSX 的转换结果均按文本解析。若 Excel 存的是日期序列号，省略格式即可按工作簿日期系统自动转换。
+
 ## 支持类型和限制
 
 支持 String、Object（原始字符串）、byte、short、int、long、float、double、boolean 及其包装类、BigInteger、BigDecimal、枚举、LocalDate、LocalTime、LocalDateTime。日期时间使用 ISO 本地格式，枚举使用常量名，布尔值支持 true/false 或 1/0。Excel 日期字段还接受日期序列号，支持 1900 和 1904 两种日期系统，四舍五入到毫秒，拒绝不存在的 1900-02-29。

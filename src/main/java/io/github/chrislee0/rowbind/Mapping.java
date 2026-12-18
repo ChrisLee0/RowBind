@@ -3,6 +3,7 @@ package io.github.chrislee0.rowbind;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -10,6 +11,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.BiFunction;
+import java.util.function.Function;
 
 import io.github.chrislee0.rowbind.RowBind.Duplicate;
 
@@ -47,11 +50,16 @@ final class Mapping<T> {
         final Duplicate policy;
         final boolean prefix;
         final String[] aliases;
+        final DateTimeFormatter format;
+        final Function<String, String> converter;
 
-        Rule(Duplicate policy, boolean prefix, String[] aliases) {
+        Rule(Duplicate policy, boolean prefix, String[] aliases, DateTimeFormatter format,
+             Function<String, String> converter) {
             this.policy = policy;
             this.prefix = prefix;
             this.aliases = aliases.clone();
+            this.format = format;
+            this.converter = converter;
         }
     }
 
@@ -64,6 +72,7 @@ final class Mapping<T> {
     private boolean ignoreWhitespace;
     private boolean prefix;
     private Duplicate duplicates = Duplicate.ERROR;
+    private BiFunction<String, String, String> globalConverter;
 
     @SuppressWarnings("unchecked")
     Mapping(Class<T> type) {
@@ -90,13 +99,20 @@ final class Mapping<T> {
         lastPlan = null;
     }
 
-    void add(String field, Duplicate policy, boolean startsWith, String[] aliases) {
+    void globalConverter(BiFunction<String, String, String> converter) {
+        globalConverter = converter;
+        lastPlan = null;
+    }
+
+    void add(String field, Duplicate policy, boolean startsWith, String[] aliases,
+             DateTimeFormatter format, Function<String, String> converter) {
         if (!model.fields.containsKey(field)) throw new IllegalArgumentException("Unknown writable field: " + field);
+        if (aliases.length == 0 && (format != null || converter != null)) aliases = new String[]{field};
         if (aliases.length == 0) throw new IllegalArgumentException("Missing aliases for " + field);
         for (String alias : aliases) {
             if (alias == null || alias.isEmpty()) throw new IllegalArgumentException("Empty alias for " + field);
         }
-        rules.put(field, new Rule(policy, startsWith, aliases));
+        rules.put(field, new Rule(policy, startsWith, aliases, format, converter));
         lastPlan = null;
     }
 
@@ -120,10 +136,10 @@ final class Mapping<T> {
         for (Field field : model.fields.values()) {
             String key = field.getName();
             Rule rule = rules.get(key);
-            if (rule == null) rule = new Rule(null, false, new String[]{key});
+            if (rule == null) rule = new Rule(null, false, new String[]{key}, null, null);
             int index = find(names, rule);
             if (index >= 0) {
-                columns.add(new Column(field, index));
+                columns.add(new Column(field, index, rule.format, converterFor(rule, header.get(index))));
             } else if (rules.containsKey(key)) {
                 throw new IllegalArgumentException("No header for " + key + " among " + Arrays.toString(rule.aliases));
             }
@@ -132,6 +148,13 @@ final class Mapping<T> {
         lastHeader = new ArrayList<>(header);
         lastPlan = new Plan<>(model.constructor, columns);
         return lastPlan;
+    }
+
+    // Capture the actual header and the chosen converter once per layout.
+    private Function<String, String> converterFor(Rule rule, String rawHeader) {
+        if (rule.converter != null) return rule.converter;
+        BiFunction<String, String, String> global = globalConverter;
+        return global == null ? null : text -> global.apply(text, rawHeader);
     }
 
     private int find(List<String> names, Rule rule) {
@@ -160,12 +183,14 @@ final class Mapping<T> {
         final Field field;
         final int index;
         final Values.Decoder decoder;
+        final Function<String, String> converter;
 
-        Column(Field field, int index) {
+        Column(Field field, int index, DateTimeFormatter format, Function<String, String> converter) {
             this.field = field;
             this.index = index;
+            this.converter = converter;
             field.setAccessible(true);
-            decoder = Values.decoder(field.getType());
+            decoder = Values.decoder(field.getType(), format);
         }
     }
 
@@ -190,6 +215,10 @@ final class Mapping<T> {
                 String value = cells.get(column.index);
                 if (value.isEmpty()) continue;
                 try {
+                    if (column.converter != null) {
+                        value = column.converter.apply(value);
+                        if (value == null || value.isEmpty()) continue;
+                    }
                     column.field.set(result, column.decoder.decode(value, excel, date1904));
                 } catch (IllegalAccessException | RuntimeException e) {
                     throw new IllegalArgumentException("Row " + row + ", column " + (column.index + 1)

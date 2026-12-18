@@ -6,6 +6,9 @@ import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoField;
+import java.time.temporal.TemporalAccessor;
 
 final class Values {
     interface Decoder {
@@ -14,7 +17,8 @@ final class Values {
 
     private Values() {}
 
-    static Decoder decoder(Class<?> type) {
+    static Decoder decoder(Class<?> type, DateTimeFormatter format) {
+        if (format != null) return formatted(type, format);
         if (type == String.class || type == Object.class) return (v, x, d) -> v;
         if (type == int.class || type == Integer.class) return (v, x, d) -> integer(v);
         if (type == long.class || type == Long.class) return (v, x, d) -> longValue(v);
@@ -31,6 +35,19 @@ final class Values {
                 ? date(v.trim(), true, d).toLocalTime() : LocalTime.parse(v.trim());
         if (type.isEnum()) return (v, x, d) -> enumValue(type, v.trim());
         throw new IllegalArgumentException("Unsupported mapped field type: " + type.getName());
+    }
+
+    private static Decoder formatted(Class<?> type, DateTimeFormatter format) {
+        if (type == LocalDate.class) return (v, x, d) -> LocalDate.parse(v.trim(), format);
+        if (type == LocalTime.class) return (v, x, d) -> LocalTime.parse(v.trim(), format);
+        if (type == LocalDateTime.class) {
+            return (v, x, d) -> {
+                TemporalAccessor parsed = format.parse(v.trim());
+                return parsed.isSupported(ChronoField.HOUR_OF_DAY)
+                        ? LocalDateTime.from(parsed) : LocalDate.from(parsed).atStartOfDay();
+            };
+        }
+        throw new IllegalArgumentException("Date format cannot be used with " + type.getName());
     }
 
     private static boolean decimal(String s) {

@@ -4,10 +4,16 @@ import java.io.IOException;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeFormatterBuilder;
+import java.time.format.ResolverStyle;
+import java.time.temporal.ChronoField;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.function.BiFunction;
+import java.util.function.Function;
 import java.util.function.Predicate;
 
 /**
@@ -94,24 +100,121 @@ public final class RowBind<T> {
         return this;
     }
 
-    /** Replace the default field-name match with ordered, required alternatives. */
+    /** Called with unmodified text and the actual header unless a field converter is set. */
+    public RowBind<T> globalConverter(BiFunction<String, String, String> converter) {
+        mapping.globalConverter(Objects.requireNonNull(converter, "converter"));
+        return this;
+    }
+
+    /** Strict local date/time pattern, supporting year-of-era patterns such as yyyy-MM-dd. */
+    public static DateTimeFormatter dateFormat(String pattern) {
+        return new DateTimeFormatterBuilder().appendPattern(pattern)
+                .parseDefaulting(ChronoField.ERA, 1)
+                .toFormatter().withResolverStyle(ResolverStyle.STRICT);
+    }
+
+    /** Match ordered, required headers. */
     public RowBind<T> map(String field, String... headers) {
-        mapping.add(field, null, false, headers);
+        mapping.add(field, null, false, headers, null, null);
         return this;
     }
 
     public RowBind<T> map(String field, Duplicate policy, String... headers) {
-        mapping.add(field, Objects.requireNonNull(policy), false, headers);
+        mapping.add(field, Objects.requireNonNull(policy, "policy"), false, headers, null, null);
         return this;
     }
 
+    /** Convert raw text before type conversion. Omit headers to match the field name. */
+    public RowBind<T> map(String field, Function<String, String> converter, String... headers) {
+        mapping.add(field, null, false, headers,
+                null, Objects.requireNonNull(converter, "converter"));
+        return this;
+    }
+
+    public RowBind<T> map(String field, Duplicate policy, Function<String, String> converter, String... headers) {
+        mapping.add(field, Objects.requireNonNull(policy, "policy"), false, headers,
+                null, Objects.requireNonNull(converter, "converter"));
+        return this;
+    }
+
+    /** Parse date/time text after any global conversion. */
+    public RowBind<T> map(String field, DateTimeFormatter format, String... headers) {
+        mapping.add(field, null, false, headers,
+                Objects.requireNonNull(format, "format"), null);
+        return this;
+    }
+
+    public RowBind<T> map(String field, Duplicate policy, DateTimeFormatter format, String... headers) {
+        mapping.add(field, Objects.requireNonNull(policy, "policy"), false, headers,
+                Objects.requireNonNull(format, "format"), null);
+        return this;
+    }
+
+    /** Apply only the field converter, then parse the resulting date/time text. */
+    public RowBind<T> map(String field, DateTimeFormatter format, Function<String, String> converter,
+                          String... headers) {
+        mapping.add(field, null, false, headers,
+                Objects.requireNonNull(format, "format"), Objects.requireNonNull(converter, "converter"));
+        return this;
+    }
+
+    public RowBind<T> map(String field, Duplicate policy, DateTimeFormatter format,
+                          Function<String, String> converter, String... headers) {
+        mapping.add(field, Objects.requireNonNull(policy, "policy"), false, headers,
+                Objects.requireNonNull(format, "format"), Objects.requireNonNull(converter, "converter"));
+        return this;
+    }
+
+    /** Match ordered, required prefixes. */
     public RowBind<T> mapPrefix(String field, String... prefixes) {
-        mapping.add(field, null, true, prefixes);
+        mapping.add(field, null, true, prefixes, null, null);
         return this;
     }
 
     public RowBind<T> mapPrefix(String field, Duplicate policy, String... prefixes) {
-        mapping.add(field, Objects.requireNonNull(policy), true, prefixes);
+        mapping.add(field, Objects.requireNonNull(policy, "policy"), true, prefixes, null, null);
+        return this;
+    }
+
+    /** Convert raw text before type conversion. Omit prefixes to match the field name. */
+    public RowBind<T> mapPrefix(String field, Function<String, String> converter, String... prefixes) {
+        mapping.add(field, null, true, prefixes,
+                null, Objects.requireNonNull(converter, "converter"));
+        return this;
+    }
+
+    public RowBind<T> mapPrefix(String field, Duplicate policy, Function<String, String> converter,
+                                String... prefixes) {
+        mapping.add(field, Objects.requireNonNull(policy, "policy"), true, prefixes,
+                null, Objects.requireNonNull(converter, "converter"));
+        return this;
+    }
+
+    /** Parse date/time text after any global conversion. */
+    public RowBind<T> mapPrefix(String field, DateTimeFormatter format, String... prefixes) {
+        mapping.add(field, null, true, prefixes,
+                Objects.requireNonNull(format, "format"), null);
+        return this;
+    }
+
+    public RowBind<T> mapPrefix(String field, Duplicate policy, DateTimeFormatter format, String... prefixes) {
+        mapping.add(field, Objects.requireNonNull(policy, "policy"), true, prefixes,
+                Objects.requireNonNull(format, "format"), null);
+        return this;
+    }
+
+    /** Apply only the field converter, then parse the resulting date/time text. */
+    public RowBind<T> mapPrefix(String field, DateTimeFormatter format, Function<String, String> converter,
+                                String... prefixes) {
+        mapping.add(field, null, true, prefixes,
+                Objects.requireNonNull(format, "format"), Objects.requireNonNull(converter, "converter"));
+        return this;
+    }
+
+    public RowBind<T> mapPrefix(String field, Duplicate policy, DateTimeFormatter format,
+                                Function<String, String> converter, String... prefixes) {
+        mapping.add(field, Objects.requireNonNull(policy, "policy"), true, prefixes,
+                Objects.requireNonNull(format, "format"), Objects.requireNonNull(converter, "converter"));
         return this;
     }
 
